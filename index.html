@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>باغی کاک حمبری</title>
+<title>باغی وحشی دست ساز کاویان</title>
 <style>
 :root{color-scheme:light dark;--bg:#e9eef6;--card:#fff;--ink:#17213a;--line:#cdd6e6;--me:#dbe7ff;--go:#2f5fd0}
 @media(prefers-color-scheme:dark){:root{--bg:#0f1524;--card:#182033;--ink:#e8edf8;--line:#2c3852;--me:#243a6b;--go:#6f96f0}}
@@ -25,6 +25,7 @@ header{background:var(--card);padding:8px 12px;border-bottom:1px solid var(--lin
 .msg small{opacity:.65;margin-inline-start:8px}
 .msg img,.msg video{display:block;max-width:100%;max-height:320px;border-radius:8px}
 .note{align-self:center;opacity:.65;font-size:13px}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:10px;padding:0 10px;margin-inline-end:6px}
 progress{width:100%;accent-color:var(--go)}
 footer{display:flex;gap:6px;padding:8px;background:var(--card);padding-bottom:max(8px,env(safe-area-inset-bottom))}
 #text{flex:1;min-width:0}
@@ -32,13 +33,13 @@ footer{display:flex;gap:6px;padding:8px;background:var(--card);padding-bottom:ma
 </head>
 <body>
 <div id="login">
-<h1>گروه ما</h1>
+<h1>باغی وحشی دست ساز کاویان</h1>
 <input id="user" maxlength="24" placeholder="نام کاربری">
 <button id="enter">ورود به گروه</button>
 <p id="status" role="status"></p>
 </div>
 <div id="app" hidden>
-<header><b id="count"></b><div id="users"></div></header>
+<header><div><b>باغی وحشی دست ساز کاویان</b></div><div><span class="tag">چیر امین چام کرد</span><span class="tag">لو سره کچلت بم کومار</span></div><b id="count"></b><div id="users"></div></header>
 <div id="log"></div>
 <footer>
 <button id="attach">فایل</button>
@@ -197,6 +198,7 @@ $('enter').onclick=()=>{
   me=$('user').value.trim();
   if(!me)return $('status').textContent='نام کاربری را بنویسید.';
   if(!window.Peer)return $('status').textContent='اتصال بارگذاری نشد. اینترنت را بررسی کنید.';
+  try{localStorage.setItem('name',me)}catch{}
   $('enter').disabled=true;$('status').textContent='در حال ورود…';join(1);
 };
 $('user').onkeydown=e=>{if(e.key==='Enter')$('enter').click()};
@@ -205,6 +207,8 @@ $('send').onclick=sendText;
 $('attach').onclick=()=>$('file').click();
 $('file').onchange=sendFiles;
 addEventListener('pagehide',()=>peer&&peer.destroy());
+let saved;try{saved=localStorage.getItem('name')}catch{}
+if(saved){$('user').value=saved;$('enter').click()}
 </script>
 </body>
 </html>
