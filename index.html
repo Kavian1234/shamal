@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>گروه ما</title>
+<style>
+:root{color-scheme:light dark;--bg:#e9eef6;--card:#fff;--ink:#17213a;--line:#cdd6e6;--me:#dbe7ff;--go:#2f5fd0}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1524;--card:#182033;--ink:#e8edf8;--line:#2c3852;--me:#243a6b;--go:#6f96f0}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.7 Vazirmatn,Tahoma,sans-serif}
+input,button{font:inherit;border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:var(--card);color:var(--ink)}
+button{background:var(--go);border-color:var(--go);color:var(--card);cursor:pointer}
+[hidden]{display:none!important}
+#login{max-width:340px;margin:auto;padding:20vh 16px;display:grid;gap:10px}
+#app{height:100%;display:flex;flex-direction:column;max-width:760px;margin:auto}
+header{background:var(--card);padding:8px 12px;border-bottom:1px solid var(--line)}
+#users span{display:inline-block;margin-inline-end:12px}
+#users span::before{content:"● ";color:#22a55a}
+#log{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.msg{background:var(--card);border-radius:14px;padding:6px 12px;max-width:85%;align-self:flex-end;overflow-wrap:anywhere}
+.msg.mine{background:var(--me);align-self:flex-start}
+.msg b{color:var(--go)}
+.msg small{opacity:.65;margin-inline-start:8px}
+.msg img,.msg video{display:block;max-width:100%;max-height:320px;border-radius:8px}
+.note{align-self:center;opacity:.65;font-size:13px}
+progress{width:100%;accent-color:var(--go)}
+footer{display:flex;gap:6px;padding:8px;background:var(--card);padding-bottom:max(8px,env(safe-area-inset-bottom))}
+#text{flex:1;min-width:0}
+</style>
+</head>
+<body>
+<div id="login">
+<h1>گروه ما</h1>
+<input id="user" maxlength="24" placeholder="نام کاربری">
+<button id="enter">ورود به گروه</button>
+<p id="status" role="status"></p>
+</div>
+<div id="app" hidden>
+<header><b id="count"></b><div id="users"></div></header>
+<div id="log"></div>
+<footer>
+<button id="attach">فایل</button>
+<input id="file" type="file" multiple hidden>
+<input id="text" dir="auto" placeholder="پیام بنویسید…">
+<button id="send">ارسال</button>
+</footer>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const ROOM='goroohema-7f3k9q2x-', SLOTS=8;
+const peers=new Map(), files=new Map(), pending=new Set();
+let peer,me;
+
+function el(tag,text,parent,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;parent&&parent.append(e);return e}
+function append(node){const l=$('log'),end=l.scrollHeight-l.scrollTop-l.clientHeight<80;l.append(node);if(end)l.scrollTop=l.scrollHeight}
+const note=t=>append(el('div',t,null,'note'));
+function bubble(name,mine){
+  const m=el('div','',null,'msg'+(mine?' mine':''));
+  el('b',name,m);el('small',new Date().toLocaleTimeString('fa-IR',{hour:'2-digit',minute:'2-digit'}),m);
+  return m;
+}
+function renderUsers(){
+  $('users').replaceChildren();
+  el('span',me+' (شما)',$('users'));
+  for(const p of peers.values())el('span',p.name,$('users'));
+  $('count').textContent=(peers.size+1)+' نفر آنلاین';
+}
+
+function join(i){
+  if(i>SLOTS){$('status').textContent='گروه پر است.';$('enter').disabled=false;return}
+  const p=new Peer(ROOM+i);
+  p.on('open',()=>{
+    if(peer===p)return;
+    peer=p;$('login').hidden=true;$('app').hidden=false;renderUsers();scan();setInterval(scan,15000);
+  });
+  p.on('connection',c=>c.label==='file'?upload(c):chat(c));
+  p.on('disconnected',()=>setTimeout(()=>p.destroyed||p.reconnect(),2000));
+  p.on('error',e=>{
+    if(e.type==='unavailable-id'&&peer!==p){p.destroy();join(i+1)}
+    else if(e.type!=='peer-unavailable'){$('status').textContent='خطای اتصال: '+e.type;if(peer!==p){p.destroy();$('enter').disabled=false}else note('خطای اتصال: '+e.type)}
+  });
+}
+function scan(){
+  for(let i=1;i<=SLOTS;i++){
+    const id=ROOM+i;
+    if(id===peer.id||peers.has(id)||pending.has(id)||peer.disconnected)continue;
+    pending.add(id);setTimeout(()=>pending.delete(id),12000);
+    chat(peer.connect(id,{label:'chat',reliable:true,metadata:{name:me}}),true);
+  }
+}
+function chat(c,out){
+  const from=out?peer.id:c.peer;
+  c.on('open',()=>{
+    pending.delete(c.peer);
+    const old=peers.get(c.peer);
+    if(old&&old.from<from){c.send({t:'bye'});return}
+    const p={c,from,name:old?old.name:null};
+    peers.set(c.peer,p);
+    p.name=p.name||'…';
+    c.send({t:'hi',name:me});renderUsers();
+  });
+  c.on('data',d=>{
+    const p=peers.get(c.peer);
+    if(d.t==='bye')return c.close();
+    if(!p)return;
+    if(d.t==='hi'){if(p.name==='…')note(d.name+' وارد شد');p.name=d.name;renderUsers()}
+    else if(d.t==='msg'){const m=bubble(p.name,false);el('div',d.text,m).dir='auto';append(m)}
+    else if(d.t==='file')incoming(d,c.peer,p.name);
+  });
+  c.on('close',()=>{const p=peers.get(c.peer);if(p&&p.c===c){peers.delete(c.peer);note(p.name+' خارج شد');renderUsers()}});
+}
+const broadcast=o=>{for(const p of peers.values())if(p.c.open)p.c.send(o)};
+
+function sendText(){
+  const text=$('text').value.trim();if(!text)return;
+  if(!peers.size)return note('هنوز کس دیگری آنلاین نیست.');
+  broadcast({t:'msg',text});
+  const m=bubble(me,true);el('div',text,m).dir='auto';append(m);$('text').value='';
+}
+function preview(m,blob){
+  const kind=blob.type.split('/')[0];
+  if(kind!=='image'&&kind!=='video')return;
+  const v=el(kind==='image'?'img':'video','',m);v.src=URL.createObjectURL(blob);v.controls=true;
+}
+function sendFiles(){
+  if(!peers.size){note('هنوز کس دیگری آنلاین نیست.');$('file').value='';return}
+  for(const f of $('file').files){
+    const id=Math.random().toString(36).slice(2);files.set(id,f);
+    broadcast({t:'file',id,name:f.name,size:f.size,mime:f.type});
+    const m=bubble(me,true);el('div',f.name,m).dir='auto';preview(m,f);append(m);
+  }
+  $('file').value='';
+}
+// Each download has its own connection, so chat stays responsive.
+function upload(c){
+  c.on('open',async()=>{
+    const f=files.get(c.metadata.id),dc=c.dataChannel;if(!f)return c.close();
+    const step=Math.min(65536,c.peerConnection.sctp?.maxMessageSize||65536);
+    dc.bufferedAmountLowThreshold=2097152;
+    for(let at=0;at<f.size;){
+      const block=await f.slice(at,at+4194304).arrayBuffer();
+      for(let o=0;o<block.byteLength;o+=step){
+        if(dc.bufferedAmount>8388608)await new Promise(r=>{dc.onbufferedamountlow=r;dc.addEventListener('close',r,{once:true})});
+        if(dc.readyState!=='open')return;
+        dc.send(block.slice(o,o+step));
+      }
+      at+=block.byteLength;
+    }
+  });
+}
+function incoming(d,id,name){
+  const m=bubble(name,false);
+  el('div',d.name+' ('+(d.size/1048576).toFixed(1)+' مگابایت)',m).dir='auto';
+  const btn=el('button','دانلود',m),info=el('small','',m);
+  async function get(auto){
+    let w=null,parts=[],got=0,done=false,q=Promise.resolve();
+    if(!auto&&window.showSaveFilePicker){
+      try{w=await(await showSaveFilePicker({suggestedName:d.name})).createWritable()}
+      catch(e){if(e.name==='AbortError')return}
+    }
+    btn.hidden=true;
+    const bar=el('progress','',m),start=performance.now();bar.max=d.size||1;
+    const c=peer.connect(id,{label:'file',reliable:true,serialization:'raw',metadata:{id:d.id}});
+    const fail=()=>{if(done)return;done=true;w&&w.abort();bar.remove();btn.hidden=false;info.textContent='ناموفق، دوباره امتحان کنید';c.close()};
+    const timer=setTimeout(()=>{if(!c.open)fail()},15000);
+    async function complete(){
+      if(done||got<d.size)return;done=true;clearTimeout(timer);
+      if(w){await w.close();info.textContent='ذخیره شد'}
+      else{
+        const blob=new Blob(parts,{type:d.mime}),a=el('a','ذخیره',m);
+        a.href=URL.createObjectURL(blob);a.download=d.name;preview(m,blob);info.textContent='';
+      }
+      bar.remove();c.close();
+    }
+    c.on('open',()=>complete());
+    c.on('data',buf=>{
+      q=q.then(async()=>{
+        if(done)return;
+        got+=buf.byteLength;
+        if(w)await w.write(buf);else parts.push(buf);
+        bar.value=got;
+        info.textContent=(got/1048576/Math.max((performance.now()-start)/1000,.1)).toFixed(1)+' MB/s';
+        await complete();
+      }).catch(fail);
+    });
+    c.on('close',()=>q.then(fail));
+  }
+  btn.onclick=()=>get(false);
+  append(m);
+  if(d.mime.startsWith('image/')&&d.size<15e6)get(true);
+}
+
+$('enter').onclick=()=>{
+  me=$('user').value.trim();
+  if(!me)return $('status').textContent='نام کاربری را بنویسید.';
+  if(!window.Peer)return $('status').textContent='اتصال بارگذاری نشد. اینترنت را بررسی کنید.';
+  $('enter').disabled=true;$('status').textContent='در حال ورود…';join(1);
+};
+$('user').onkeydown=e=>{if(e.key==='Enter')$('enter').click()};
+$('text').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)sendText()};
+$('send').onclick=sendText;
+$('attach').onclick=()=>$('file').click();
+$('file').onchange=sendFiles;
+addEventListener('pagehide',()=>peer&&peer.destroy());
+</script>
+</body>
+</html>
