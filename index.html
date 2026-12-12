@@ -51,7 +51,8 @@ footer{display:flex;gap:6px;padding:8px;background:var(--card);padding-bottom:ma
 const $=id=>document.getElementById(id), ROOM='baghi-hambari-7f3k9q2x-', SLOTS=8;
 const say=t=>$('status').textContent=t;
 const items=new Map(), have=new Set(), boxes=new Map(), peers=new Map(), pending=new Set();
-let db,peer,me,members=new Set(),pumping=false,again=false;
+let db,peer,me,members=new Set();
+const busy=new Set(), failed=new Set();
 function el(tag,text,parent){const e=document.createElement(tag);e.textContent=text;parent&&parent.append(e);return e}
 const tx=(store,mode,fn)=>new Promise((res,rej)=>{const t=db.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>res(r.result);t.onerror=t.onabort=()=>rej(t.error)});
 
@@ -99,7 +100,7 @@ function join(i){
   if(i>SLOTS)return say('گروه پر است.');
   const p=new Peer(ROOM+i);
   p.on('open',()=>{if(peer===p)return;peer=p;say('');scan();setInterval(scan,15000)});
-  p.on('connection',c=>c.label==='file'?upload(c):chat(c));
+  p.on('connection',c=>chat(c));
   p.on('disconnected',()=>setTimeout(()=>p.destroyed||p.reconnect(),3000));
   p.on('error',e=>{
     if(e.type==='unavailable-id'&&peer!==p){p.destroy();join(i+1)}
@@ -107,6 +108,7 @@ function join(i){
   });
 }
 function scan(){
+  failed.clear();
   for(let i=1;i<=SLOTS;i++){
     const id=ROOM+i;
     if(id===peer.id||peers.has(id)||pending.has(id)||peer.disconnected)continue;
@@ -122,6 +124,7 @@ function chat(c,out){
     const old=peers.get(c.peer);
     if(old&&old.from<from)return c.send({t:'bye'});
     peers.set(c.peer,{c,from,name:old&&old.name});
+    c.peerConnection.ondatachannel=e=>serve(e.channel);
     c.send({t:'hi',name:me,ids:[...items.keys()],members:[...members]});
   });
   c.on('data',async d=>{
@@ -129,67 +132,84 @@ function chat(c,out){
     if(d.t==='bye')return c.close();
     if(d.t==='hi'){
       if(p)p.name=d.name;
-      d.members.forEach(member);member(d.name);
+      d.members.forEach(member);member(d.name);failed.clear();
       const theirs=new Set(d.ids);
       for(const it of items.values())if(!theirs.has(it.id))c.send({t:'item',it});
       pump();
     }else if(d.t==='item'){await add(d.it);pump()}
-    else if(d.t==='got')pump();
+    else if(d.t==='got'){failed.clear();pump()}
   });
   c.on('close',()=>{if(peers.get(c.peer)?.c===c){peers.delete(c.peer);users()}});
 }
-function upload(c){
-  c.on('open',async()=>{
-    const f=await tx('blobs','readonly',s=>s.get(c.metadata.id)),dc=c.dataChannel;
-    if(!f)return c.close();
-    const step=Math.min(65536,c.peerConnection.sctp?.maxMessageSize||65536);
-    dc.bufferedAmountLowThreshold=2097152;
+// Files use extra channels on the existing connection, so they start at once.
+async function awake(){try{return await navigator.wakeLock.request('screen')}catch{}}
+async function serve(dc){
+  const f=await tx('blobs','readonly',s=>s.get(dc.label));
+  if(dc.readyState==='connecting')await new Promise(r=>dc.onopen=r);
+  if(!f)return dc.close();
+  const lock=await awake();
+  dc.bufferedAmountLowThreshold=2097152;
+  try{
     for(let at=0;at<f.size;){
       const block=await f.slice(at,at+4194304).arrayBuffer();
-      for(let o=0;o<block.byteLength;o+=step){
+      for(let o=0;o<block.byteLength;o+=65536){
         if(dc.bufferedAmount>8388608)await new Promise(r=>{dc.onbufferedamountlow=r;dc.addEventListener('close',r,{once:true})});
         if(dc.readyState!=='open')return;
-        dc.send(block.slice(o,o+step));
+        dc.send(block.slice(o,o+65536));
       }
       at+=block.byteLength;
     }
-  });
+  }finally{lock?.release()}
 }
-function download(from,it){
+async function route(pc){
+  const st=await pc.getStats();let pair;
+  st.forEach(r=>{if(r.type==='transport'&&r.selectedCandidatePairId)pair=st.get(r.selectedCandidatePairId)});
+  st.forEach(r=>{if(!pair&&r.type==='candidate-pair'&&r.nominated&&r.state==='succeeded')pair=r});
+  if(!pair)return '';
+  return [pair.localCandidateId,pair.remoteCandidateId].some(i=>st.get(i)?.candidateType==='relay')?'از مسیر واسطه (کندتر)':'مستقیم';
+}
+function download(p,it){
   return new Promise(res=>{
-    const c=peer.connect(from,{label:'file',reliable:true,serialization:'raw',metadata:{id:it.id}});
-    let parts=[],big=[],size=0,got=0,done=false,timer;
-    const end=blob=>{if(done)return;done=true;clearTimeout(timer);c.close();res(blob)};
-    const wait=()=>{clearTimeout(timer);timer=setTimeout(()=>end(null),30000)};
+    const pc=p.c.peerConnection,dc=pc.createDataChannel(it.id),start=performance.now();
+    dc.binaryType='arraybuffer';
+    let parts=[],big=[],size=0,got=0,done=false,timer,via='',shown=0,lock;
+    const end=blob=>{if(done)return;done=true;clearTimeout(timer);lock?.release();dc.close();res(blob)};
+    const wait=()=>{clearTimeout(timer);timer=setTimeout(()=>end(null),20000)};
     const check=()=>{if(got>=it.file.size)end(new Blob([...big,...parts],{type:it.file.type}))};
     wait();
-    c.on('open',check);
-    c.on('data',b=>{
-      wait();parts.push(b);size+=b.byteLength;got+=b.byteLength;
+    dc.onopen=async()=>{lock=await awake();if(done)lock?.release();else{via=await route(pc);check()}};
+    dc.onmessage=e=>{
+      wait();parts.push(e.data);size+=e.data.byteLength;got+=e.data.byteLength;
       if(size>16777216){big.push(new Blob(parts));parts=[];size=0}
-      boxes.get(it.id).textContent='در حال دریافت '+Math.floor(got/it.file.size*100)+'٪';
+      const now=performance.now();
+      if(now-shown>300){shown=now;boxes.get(it.id).textContent=`در حال دریافت ${Math.floor(got/it.file.size*100)}٪، ${(got/1048576/((now-start)/1000)).toFixed(1)} MB/s ${via}`}
       check();
-    });
-    c.on('close',()=>end(null));
+    };
+    dc.onclose=()=>end(null);
   });
 }
-// Every member keeps every file, so anyone can pass it on later.
-async function pump(){
-  if(pumping){again=true;return}
-  pumping=true;
-  do{
-    again=false;
-    for(const it of [...items.values()]){
-      if(!it.file||have.has(it.id))continue;
-      for(const id of [...peers.keys()]){
-        const blob=await download(id,it);
-        if(!blob)continue;
-        try{await tx('blobs','readwrite',s=>s.put(blob,it.id))}catch{say('حافظهٔ دستگاه پر است.');break}
-        have.add(it.id);await showFile(it.id);broadcast({t:'got'});break;
-      }
-    }
-  }while(again);
-  pumping=false;
+async function get(it){
+  for(const p of [...peers.values()]){
+    const blob=await download(p,it);
+    if(!blob)continue;
+    try{await tx('blobs','readwrite',s=>s.put(blob,it.id))}catch{say('حافظهٔ دستگاه پر است.');return false}
+    have.add(it.id);await showFile(it.id);broadcast({t:'got'});return true;
+  }
+  return false;
+}
+// Smallest files first, three at a time.
+function pump(){
+  if(!peers.size)return;
+  const list=[...items.values()].filter(it=>it.file&&!have.has(it.id)&&!busy.has(it.id)&&!failed.has(it.id)).sort((a,b)=>a.file.size-b.file.size);
+  for(const it of list){
+    if(busy.size>=3)break;
+    busy.add(it.id);
+    get(it).catch(()=>false).then(ok=>{
+      busy.delete(it.id);
+      if(!ok){failed.add(it.id);boxes.get(it.id).textContent='دریافت نشد؛ صفحهٔ فرستنده باید باز باشد. دوباره تلاش می‌شود…'}
+      pump();
+    });
+  }
 }
 async function publish(extra,blob){
   const it={id:crypto.randomUUID(),name:me,ts:Date.now(),...extra};
